@@ -1,0 +1,367 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum MembershipRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  INACTIVE
+  TRIALING
+  CANCELED
+}
+
+enum SubscriptionPlan {
+  FREE
+  PRO
+  ENTERPRISE
+}
+
+/// Ciclo de vida do evento operacional (mutirão / ação).
+enum EventStatus {
+  DRAFT
+  SCHEDULED
+  ACTIVE
+  ENDED
+}
+
+enum QueueTicketStatus {
+  WAITING
+  CALLED
+  IN_SERVICE
+  DONE
+  CANCELLED
+}
+
+enum AnimalSex {
+  UNKNOWN
+  MALE
+  FEMALE
+}
+
+/// Papéis no contexto de um evento (triagem, atendimento, coordenação).
+enum StaffEventRole {
+  RECEPTION
+  ATTENDANCE
+  COORDINATION
+}
+
+model User {
+  id          String       @id @default(cuid())
+  supabaseId  String       @unique
+  email       String       @unique
+  name        String?
+  avatarUrl   String?
+  createdAt   DateTime     @default(now())
+  memberships Membership[]
+  eventStaff  EventStaff[]
+
+  @@map("users")
+}
+
+model Organization {
+  id            String           @id @default(cuid())
+  slug          String           @unique
+  name          String
+  plan          SubscriptionPlan @default(FREE)
+  createdAt     DateTime         @default(now())
+  memberships   Membership[]
+  subscriptions Subscription[]
+  projects      Project[]
+  events        Event[]
+  tutors        Tutor[]
+  vaccineCatalogItems   VaccineCatalogItem[]
+  procedureCatalogItems ProcedureCatalogItem[]
+  rapidTestCatalogItems RapidTestCatalogItem[]
+
+  @@map("organizations")
+}
+
+model Membership {
+  id        String         @id @default(cuid())
+  orgId     String
+  userId    String
+  role      MembershipRole @default(MEMBER)
+  joinedAt  DateTime       @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, userId])
+  @@map("memberships")
+}
+
+model Subscription {
+  id         String             @id @default(cuid())
+  orgId      String             @unique
+  plan       SubscriptionPlan   @default(FREE)
+  status     SubscriptionStatus @default(ACTIVE)
+  renewsAt   DateTime?
+  createdAt  DateTime           @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@map("subscriptions")
+}
+
+model Project {
+  id        String     @id @default(cuid())
+  orgId     String
+  name      String
+  slug      String
+  createdAt DateTime   @default(now())
+  resources Resource[]
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, slug])
+  @@map("projects")
+}
+
+model Resource {
+  id        String   @id @default(cuid())
+  projectId String
+  orgId     String
+  type      String
+  data      Json
+  updatedAt DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("resources")
+}
+
+// --- Domínio SEBEM (Fase 1): eventos, filas por serviço, salas, catálogos ---
+
+model Event {
+  id             String      @id @default(cuid())
+  orgId          String
+  name           String
+  startsAt       DateTime?
+  endsAt         DateTime?
+  status         EventStatus @default(DRAFT)
+  /// Token opaco para o painel de TV (rota pública /tv/[token]).
+  tvPublicToken  String?     @unique
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  rooms        EventRoom[]
+  services     EventService[]
+  tickets      QueueTicket[]
+  staff        EventStaff[]
+
+  @@index([orgId])
+  @@map("events")
+}
+
+/// Sala de atendimento dentro de um evento.
+model EventRoom {
+  id        String   @id @default(cuid())
+  eventId   String
+  name      String
+  code      String
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  event           Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  serviceLinks    EventRoomService[]
+  assignedTickets QueueTicket[]      @relation("TicketAssignedRoom")
+
+  @@unique([eventId, code])
+  @@index([eventId])
+  @@map("event_rooms")
+}
+
+/// Serviço ofertado no evento (define a fila na triagem).
+model EventService {
+  id        String   @id @default(cuid())
+  eventId   String
+  name      String
+  code      String
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  event     Event               @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  roomLinks EventRoomService[]
+  tickets   QueueTicket[]
+
+  @@unique([eventId, code])
+  @@index([eventId])
+  @@map("event_services")
+}
+
+/// Quais salas atendem quais serviços (próximo livre entre salas elegíveis).
+model EventRoomService {
+  roomId    String
+  serviceId String
+  createdAt DateTime @default(now())
+
+  room    EventRoom    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  service EventService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, serviceId])
+  @@map("event_room_services")
+}
+
+model EventStaff {
+  id        String         @id @default(cuid())
+  eventId   String
+  userId    String
+  role      StaffEventRole
+  createdAt DateTime       @default(now())
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, userId])
+  @@index([eventId])
+  @@map("event_staff")
+}
+
+model Tutor {
+  id        String   @id @default(cuid())
+  orgId     String
+  fullName  String
+  address   String?
+  phone     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  animals      Animal[]
+  tickets      QueueTicket[]
+
+  @@index([orgId])
+  @@map("tutors")
+}
+
+model Animal {
+  id        String    @id @default(cuid())
+  tutorId   String
+  name      String
+  species   String
+  sex       AnimalSex @default(UNKNOWN)
+  ageLabel  String?
+  weightKg  Decimal?  @db.Decimal(8, 2)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  tutor       Tutor        @relation(fields: [tutorId], references: [id], onDelete: Cascade)
+  tickets     QueueTicket[]
+  attendances Attendance[]
+
+  @@index([tutorId])
+  @@map("animals")
+}
+
+model QueueTicket {
+  id               String            @id @default(cuid())
+  eventId          String
+  eventServiceId   String
+  tutorId          String
+  animalId         String
+  assignedRoomId   String?
+  ticketNumber     Int
+  displayCode      String?
+  priority         Int               @default(0)
+  status           QueueTicketStatus @default(WAITING)
+  calledAt         DateTime?
+  serviceStartedAt DateTime?
+  completedAt      DateTime?
+  cancelledAt      DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  event        Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  service      EventService @relation(fields: [eventServiceId], references: [id], onDelete: Cascade)
+  tutor        Tutor        @relation(fields: [tutorId], references: [id], onDelete: Restrict)
+  animal       Animal       @relation(fields: [animalId], references: [id], onDelete: Restrict)
+  assignedRoom EventRoom?   @relation("TicketAssignedRoom", fields: [assignedRoomId], references: [id], onDelete: SetNull)
+  attendance   Attendance?
+
+  @@unique([eventServiceId, ticketNumber])
+  @@index([eventId, status])
+  @@index([eventServiceId, status])
+  @@map("queue_tickets")
+}
+
+/// Prontuário / fechamento vinculado à senha; `data` guarda anamnese até refinar colunas.
+model Attendance {
+  id        String    @id @default(cuid())
+  ticketId  String    @unique
+  animalId  String
+  data      Json      @default("{}")
+  closedAt  DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  ticket QueueTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  animal Animal      @relation(fields: [animalId], references: [id], onDelete: Restrict)
+
+  @@index([animalId])
+  @@map("attendances")
+}
+
+model VaccineCatalogItem {
+  id          String   @id @default(cuid())
+  orgId       String
+  name        String
+  code        String?
+  description String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@map("vaccine_catalog_items")
+}
+
+model ProcedureCatalogItem {
+  id          String   @id @default(cuid())
+  orgId       String
+  name        String
+  code        String?
+  description String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@map("procedure_catalog_items")
+}
+
+model RapidTestCatalogItem {
+  id          String   @id @default(cuid())
+  orgId       String
+  name        String
+  code        String?
+  description String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@map("rapid_test_catalog_items")
+}
